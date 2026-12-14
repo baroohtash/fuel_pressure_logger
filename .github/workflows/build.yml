@@ -1,0 +1,68 @@
+name: Build Tucson Android APK
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare source
+        id: source
+        shell: bash
+        run: |
+          archive=$(find . -maxdepth 1 -type f -name 'Tucson_Android_Logger_v*.zip' -printf '%f\n' | sort -V | tail -n 1)
+          if [[ -n "$archive" ]]; then
+            unzip -o "$archive"
+            project=TucsonAndroid
+          elif [[ -f settings.gradle && -d app ]]; then
+            project=.
+          else
+            echo 'Upload source ZIP'
+            exit 1
+          fi
+          test -f "$project/app/build.gradle"
+          echo "dir=$project" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Test KWP and CSV
+        working-directory: ${{ steps.source.outputs.dir }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tucson-tests"
+          javac --release 17 -d "$RUNNER_TEMP/tucson-tests" \
+            app/src/main/java/org/tucson/logger/Kwp.java \
+            app/src/main/java/org/tucson/logger/CsvLog.java \
+            tests/KwpTest.java
+          java -cp "$RUNNER_TEMP/tucson-tests" org.tucson.logger.KwpTest
+
+      - name: Check preinstalled Android SDK
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -f "$SDK/platforms/android-35/android.jar"
+          ls "$SDK/build-tools"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        working-directory: ${{ steps.source.outputs.dir }}
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TucsonPressure-debug
+          path: ${{ steps.source.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
